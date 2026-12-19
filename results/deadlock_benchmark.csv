@@ -1,0 +1,3 @@
+mode,robots_completed,deadlock_time_s,human_collisions,min_human_clearance_m
+Naive Nav2 Baseline,0/3,17.2,0,1.21
+amr-deadlock-guard,3/3,0.0,0,1.48
