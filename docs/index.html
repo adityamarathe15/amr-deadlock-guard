@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AMR Deadlock Guard — Live Multi-Robot Aisle Simulator</title>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 20px; }
+  .wrap { max-width: 1040px; margin: 0 auto; }
+  h1 { margin: 0 0 6px; font-size: 1.55rem; color: #38bdf8; }
+  .sub { color: #94a3b8; font-size: 0.92rem; margin-bottom: 16px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; background: #1e293b; padding: 12px 16px; border-radius: 10px; margin-bottom: 14px; }
+  button { border: none; padding: 9px 15px; border-radius: 7px; font-weight: 600; cursor: pointer; font-size: 0.88rem; }
+  .btn-sup { background: #10b981; color: #052e16; }
+  .btn-base { background: #ef4444; color: #fff; }
+  .btn-act { background: #3b82f6; color: #fff; }
+  .btn-rst { background: #475569; color: #f8fafc; }
+  .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; }
+  .card { background: #1e293b; padding: 12px 14px; border-radius: 10px; border-left: 4px solid #38bdf8; }
+  .card .lbl { font-size: 0.76rem; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.04em; }
+  .card .val { font-size: 1.35rem; font-weight: 700; margin-top: 3px; }
+  canvas { width: 100%; height: 340px; background: #020617; border: 1px solid #334155; border-radius: 12px; display: block; }
+  .legend { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 10px; font-size: 0.84rem; color: #cbd5e1; }
+  .dot { display: inline-block; width: 11px; height: 11px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>AMR Deadlock Guard — Deterministic Multi-Robot Traffic Supervisor</h1>
+  <div class="sub">Narrow-aisle head-on conflict resolution, priority yield-bay maneuvers &amp; ISO human-clearance speed scaling</div>
+
+  <div class="controls">
+    <button id="modeBtn" class="btn-sup" onclick="toggleMode()">Mode: amr-deadlock-guard (ON)</button>
+    <button class="btn-act" onclick="triggerWorker()">Trigger Worker Crossing</button>
+    <button class="btn-act" onclick="togglePallet()">Toggle Blocked Pallet (x=12m)</button>
+    <button class="btn-rst" onclick="resetSim()">Reset Simulation</button>
+  </div>
+
+  <div class="metrics">
+    <div class="card"><div class="lbl">Robots Completed</div><div class="val" id="mDone">0 / 3</div></div>
+    <div class="card" style="border-color:#f59e0b"><div class="lbl">Deadlock Time</div><div class="val" id="mDead">0.00 s</div></div>
+    <div class="card" style="border-color:#10b981"><div class="lbl">Min Human Clearance</div><div class="val" id="mClear">-- m</div></div>
+    <div class="card" style="border-color:#a855f7"><div class="lbl">Supervisor Status</div><div class="val" id="mState">NOMINAL</div></div>
+  </div>
+
+  <canvas id="sim" width="1000" height="340"></canvas>
+
+  <div class="legend">
+    <span><span class="dot" style="background:#38bdf8"></span>AMR-1 (Priority 1 &rarr; Right)</span>
+    <span><span class="dot" style="background:#f59e0b"></span>AMR-2 (Priority 2 &rarr; Left / Yield Bay)</span>
+    <span><span class="dot" style="background:#22c55e"></span>AMR-3 (Follower &rarr; Right)</span>
+    <span><span class="dot" style="background:#f97316;border-radius:2px"></span>Dropped Pallet Obstacle</span>
+    <span><span class="dot" style="background:#e879f9"></span>Warehouse Worker (1.0m Safety Ring)</span>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById("sim");
+const ctx = canvas.getContext("2d");
+
+let useSupervisor = true;
+let palletActive = true;
+let workerTimer = 0;
+let robots, hx, hy, deadlockTime, minClearance, r2Yielding, statusText;
+
+function resetSim() {
+  robots = [
+    { id: "AMR-1", x: 1.0,  y: 0.0, goal: 19.0, dir:  1, color: "#38bdf8", done: false },
+    { id: "AMR-2", x: 19.0, y: 0.0, goal: 1.0,  dir: -1, color: "#f59e0b", done: false },
+    { id: "AMR-3", x: 0.0,  y: 0.0, goal: 18.0, dir:  1, color: "#22c55e", done: false }
+  ];
+  hx = 10.0; hy = -1.65;
+  workerTimer = 2.0; // auto-triggers at t=2s
+  deadlockTime = 0;
+  minClearance = 99.0;
+  r2Yielding = false;
+  statusText = "NOMINAL";
+}
+
+function toggleMode() {
+  useSupervisor = !useSupervisor;
+  const b = document.getElementById("modeBtn");
+  b.textContent = useSupervisor ? "Mode: amr-deadlock-guard (ON)" : "Mode: Naive Nav2 Baseline (OFF)";
+  b.className = useSupervisor ? "btn-sup" : "btn-base";
+  resetSim();
+}
+
+function triggerWorker() { workerTimer = 6.0; }
+function togglePallet() { palletActive = !palletActive; }
+
+function step(dt) {
+  if (workerTimer > 0) {
+    workerTimer -= dt;
+    if (workerTimer > 3.0) hy = Math.min(0.0, hy + 0.65 * dt);
+    else hy = Math.max(-1.65, hy - 0.65 * dt);
+  }
+
+  let vels = [0, 0, 0];
+  let activeStatus = "NOMINAL";
+
+  for (let i = 0; i < 3; i++) {
+    let r = robots[i];
+    if (Math.abs(r.x - r.goal) < 0.25) { r.done = true; continue; }
+
+    let dh = Math.hypot(r.x - hx, r.y - hy);
+    if (dh < minClearance) minClearance = dh;
+
+    let headOn = Math.abs(robots[0].x - robots[1].x);
+    let sameLane = Math.abs(robots[0].y - robots[1].y) < 0.65;
+
+    if (!useSupervisor) {
+      let blockedHeadOn = (i === 0 || i === 1) && sameLane && headOn < 2.2;
+      let blockedPallet = palletActive && (i === 0 || i === 2) && Math.abs(r.x - 12.0) < 1.2;
+      let blockedHuman = dh < 0.95;
+      vels[i] = (blockedHeadOn || blockedPallet || blockedHuman) ? 0.0 : r.dir * 1.15;
+    } else {
+      let sc = dh < 1.05 ? 0.0 : (dh < 2.4 ? Math.max(0.25, (dh - 0.95) / 1.45) : 1.0);
+      if (dh < 2.4) activeStatus = "HUMAN SAFETY RING";
+
+      if (i === 1) {
+        if (headOn < 11.0 && !robots[0].done && robots[0].x < r.x) r2Yielding = true;
+        if (r2Yielding) {
+          activeStatus = "YIELD BAY MANEUVER";
+          r.y = Math.min(1.15, r.y + 1.6 * dt);
+          if (robots[0].x > r.x + 1.5 && robots[2].x > r.x + 1.5) r2Yielding = false;
+        } else if (r.y > 0.0) {
+          r.y = Math.max(0.0, r.y - 1.3 * dt);
+        }
+      }
+
+      if (i === 0 || i === 2) {
+        if (palletActive && r.x > 10.5 && r.x < 13.6) {
+          if (activeStatus === "NOMINAL") activeStatus = "BYPASSING PALLET";
+          r.y = Math.min(1.15, r.y + 1.6 * dt);
+        } else if (r.y > 0.0) {
+          r.y = Math.max(0.0, r.y - 1.3 * dt);
+        }
+      }
+      vels[i] = sc * r.dir * 1.15;
+    }
+    r.x += vels[i] * dt;
+  }
+
+  let anyUnfinished = robots.some(r => !r.done);
+  let allStopped = vels.every(v => Math.abs(v) < 0.05);
+  if (Math.abs(hy) >= 0.8 && anyUnfinished && allStopped) {
+    deadlockTime += dt;
+    activeStatus = "DEADLOCKED!";
+  }
+  statusText = anyUnfinished ? activeStatus : "ALL COMPLETE";
+}
+
+function toPxX(x) { return 40 + (x / 20.0) * 920; }
+function toPxY(y) { return 170 - (y / 1.7) * 130; }
+
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // Racks & Aisle Lines
+  ctx.fillStyle = "#1e293b";
+  ctx.fillRect(20, 10, 960, 26);
+  ctx.fillRect(20, 304, 960, 26);
+  ctx.strokeStyle = "#334155";
+  ctx.setLineDash([8, 8]);
+  ctx.beginPath(); ctx.moveTo(20, 170); ctx.lineTo(980, 170); ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Yield Bay Marker
+  ctx.strokeStyle = "#0ea5e9";
+  ctx.strokeRect(toPxX(13.2), toPxY(1.42), 140, 44);
+  ctx.fillStyle = "#38bdf8";
+  ctx.font = "11px sans-serif";
+  ctx.fillText("PASSING / YIELD BAY", toPxX(13.3), toPxY(1.46));
+
+  // Blocked Pallet
+  if (palletActive) {
+    ctx.fillStyle = "#f97316";
+    ctx.fillRect(toPxX(12.0) - 16, toPxY(0.0) - 16, 32, 32);
+    ctx.fillStyle = "#fff";
+    ctx.font = "bold 10px sans-serif";
+    ctx.fillText("PALLET", toPxX(12.0) - 19, toPxY(0.0) + 28);
+  }
+
+  // Human Worker + Safety Ring
+  const wx = toPxX(hx), wy = toPxY(hy);
+  ctx.beginPath(); ctx.arc(wx, wy, 48, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(232, 121, 249, 0.14)"; ctx.fill();
+  ctx.strokeStyle = "#e879f9"; ctx.setLineDash([4, 4]); ctx.stroke(); ctx.setLineDash([]);
+  ctx.beginPath(); ctx.arc(wx, wy, 11, 0, Math.PI * 2);
+  ctx.fillStyle = "#e879f9"; ctx.fill();
+  ctx.fillStyle = "#f5d0fe"; ctx.fillText("WORKER", wx - 22, wy - 16);
+
+  // Robots
+  robots.forEach(r => {
+    const rx = toPxX(r.x), ry = toPxY(r.y);
+    ctx.fillStyle = r.color;
+    ctx.beginPath(); ctx.roundRect(rx - 18, ry - 13, 36, 26, 6); ctx.fill();
+    ctx.fillStyle = "#020617"; ctx.font = "bold 10px sans-serif";
+    ctx.fillText(r.id, rx - 15, ry + 4);
+  });
+
+  // Update Metrics
+  const doneCount = robots.filter(r => r.done).length;
+  document.getElementById("mDone").textContent = `${doneCount} / 3`;
+  document.getElementById("mDead").textContent = `${deadlockTime.toFixed(2)} s`;
+  document.getElementById("mClear").textContent = minClearance < 50 ? `${minClearance.toFixed(2)} m` : "-- m";
+  document.getElementById("mState").textContent = statusText;
+}
+
+resetSim();
+setInterval(() => { step(0.03); draw(); }, 30);
+</script>
+</body>
+</html>
