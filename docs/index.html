@@ -194,9 +194,9 @@ function draw() {
   robots.forEach(r => {
     const rx = toPxX(r.x), ry = toPxY(r.y);
     ctx.fillStyle = r.color;
-    ctx.beginPath(); ctx.roundRect(rx - 18, ry - 13, 36, 26, 6); ctx.fill();
+    ctx.beginPath(); ctx.roundRect(rx - 23, ry - 13, 46, 26, 6); ctx.fill();
     ctx.fillStyle = "#020617"; ctx.font = "bold 10px sans-serif";
-    ctx.fillText(r.id, rx - 15, ry + 4);
+    ctx.fillText(r.id, rx - 16, ry + 4);
   });
 
   // Update Metrics
